@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+      }
+    </style>
+  </head>
+  <body>
+    <script>
+      let currentRequestId = null;
+
+      function sendMessage(type, payload) {
+        window.parent.postMessage(
+          Object.assign({ isStreamlitMessage: true, type: type }, payload || {}),
+          "*"
+        );
+      }
+
+      function setFrameHeight(height) {
+        sendMessage("streamlit:setFrameHeight", { height: height });
+      }
+
+      function setComponentValue(value) {
+        sendMessage("streamlit:setComponentValue", { value: value });
+      }
+
+      function handleError(message, requestId) {
+        setComponentValue({
+          event_id: `${requestId}:error:${Date.now()}`,
+          request_id: requestId,
+          status: "error",
+          message: message
+        });
+      }
+
+      function requestLocation(requestId) {
+        const nav = (window.parent && window.parent.navigator) ? window.parent.navigator : window.navigator;
+        if (!nav || !nav.geolocation) {
+          handleError("当前浏览器不支持定位，可手动填写", requestId);
+          return;
+        }
+        nav.geolocation.getCurrentPosition(
+          (position) => {
+            setComponentValue({
+              event_id: `${requestId}:success:${Date.now()}`,
+              request_id: requestId,
+              status: "success",
+              latitude: position.coords.latitude,
+              longitude: position.coords.longitude
+            });
+          },
+          (error) => {
+            const errorMessages = {
+              1: "你已拒绝定位权限，可手动填写",
+              2: "无法获取当前位置，可手动填写",
+              3: "定位超时，可手动填写"
+            };
+            handleError(errorMessages[error.code] || "自动获取当前位置失败，可手动填写", requestId);
+          },
+          {
+            enableHighAccuracy: true,
+            timeout: 10000,
+            maximumAge: 0
+          }
+        );
+      }
+
+      function onRender(message) {
+        const data = message && message.data ? message.data : null;
+        const requestId = data && data.args ? data.args.request_id : null;
+        if (requestId !== null && requestId !== currentRequestId) {
+          currentRequestId = requestId;
+          if (requestId > 0) {
+            requestLocation(requestId);
+          }
+        }
+        setFrameHeight(0);
+      }
+
+      window.addEventListener("message", (event) => {
+        if (event.data && event.data.type === "streamlit:render") {
+          onRender(event);
+        }
+      });
+
+      sendMessage("streamlit:componentReady", { apiVersion: 1 });
+      setFrameHeight(0);
+    </script>
+  </body>
+  </html>

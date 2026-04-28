@@ -1,0 +1,22 @@
+[project]
+name = "moment-log"
+version = "0.1.0"
+description = "Local-first capture app for quick notes with images, video, time, and location."
+requires-python = ">=3.11"
+dependencies = [
+  "python-dotenv>=1.0.0",
+  "streamlit>=1.35.0",
+  "pandas>=2.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.setuptools.packages.find]
+include = ["moment_log*"]

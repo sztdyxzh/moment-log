@@ -1,0 +1,29 @@
+services:
+  moment-log:
+    build: .
+    container_name: moment-log
+    ports:
+      - "8501:8501"          # HTTP 直接访问（定位功能不可用）
+    volumes:
+      - ./data:/app/data
+    environment:
+      - MOMENT_LOG_UI_HOST=0.0.0.0
+      - MOMENT_LOG_UI_PORT=8501
+      - MOMENT_LOG_INTERNAL_API_HOST=0.0.0.0
+      - MOMENT_LOG_INTERNAL_API_PORT=18765
+      - MOMENT_LOG_DATA_ROOT=/app/data
+      - MOMENT_LOG_LOG_LEVEL=INFO
+      - AMAP_WEB_SERVICE_KEY=${AMAP_WEB_SERVICE_KEY:-}
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    container_name: moment-log-nginx
+    ports:
+      - "8443:8443"          # HTTPS 访问（定位功能可用）
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+    depends_on:
+      - moment-log
+    restart: unless-stopped

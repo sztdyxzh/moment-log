@@ -1,0 +1,15 @@
+.env
+.venv
+__pycache__
+*.pyc
+.eggs
+*.egg-info
+.git
+.DS_Store
+output
+test-results
+moment_log.egg-info
+*.sqlite3
+data
+tests
+test_sidebar*.py
