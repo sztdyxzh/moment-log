@@ -98,6 +98,37 @@ def stats_command() -> None:
     print(f"entries={entries}\tmedia_items={media}")
 
 
+def edit_command(
+    entry_id: str,
+    text: str | None,
+    place_name: str | None,
+    latitude: float | None,
+    longitude: float | None,
+    captured_at: str | None,
+    source_device: str | None,
+) -> None:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    service = MomentService(settings)
+    entry = service.store.get_entry(entry_id)
+    if not entry:
+        print(f"entry not found: {entry_id}")
+        return
+    updated = service.update_entry(
+        entry_id=entry_id,
+        text=text if text is not None else entry.text,
+        place_name=place_name if place_name is not None else entry.place_name,
+        latitude=latitude if latitude is not None else entry.latitude,
+        longitude=longitude if longitude is not None else entry.longitude,
+        captured_at=captured_at if captured_at is not None else entry.captured_at,
+        source_device=source_device if source_device is not None else entry.source_device,
+    )
+    if updated:
+        print(f"updated: {entry_id}")
+    else:
+        print(f"update failed: {entry_id}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m moment_log")
     subparsers = parser.add_subparsers(dest="command")
@@ -114,6 +145,15 @@ def main() -> None:
     add_parser.add_argument("--captured-at", default=None)
     add_parser.add_argument("--timezone", default=None)
     add_parser.add_argument("--source-device", default="cli")
+
+    edit_parser = subparsers.add_parser("edit", help="Edit an existing moment entry.")
+    edit_parser.add_argument("entry_id")
+    edit_parser.add_argument("--text", default=None, help="New text for the entry.")
+    edit_parser.add_argument("--place", default=None)
+    edit_parser.add_argument("--lat", type=float, default=None)
+    edit_parser.add_argument("--lon", type=float, default=None)
+    edit_parser.add_argument("--captured-at", default=None)
+    edit_parser.add_argument("--source-device", default=None)
 
     search_parser = subparsers.add_parser("search", help="Search moment entries.")
     search_parser.add_argument("query", nargs="?", default="")
@@ -150,6 +190,17 @@ def main() -> None:
             place=args.place,
             media_type=args.media_type,
             limit=args.limit,
+        )
+        return
+    if args.command == "edit":
+        edit_command(
+            entry_id=args.entry_id,
+            text=args.text,
+            place_name=args.place,
+            latitude=args.lat,
+            longitude=args.lon,
+            captured_at=args.captured_at,
+            source_device=args.source_device,
         )
         return
     if args.command == "stats":

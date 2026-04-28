@@ -61,6 +61,8 @@ def initialize_browser_state() -> None:
         "timeline_last_selected_day": "",
         "timeline_entry_page": 1,
         "timeline_feedback": "",
+        "edit_entry_id": "",
+        "edit_feedback": "",
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -433,11 +435,16 @@ def render_entry_card(entry, *, actions_prefix: str = "", allow_delete: bool = F
             st.video(media.storage_path)
         if entry.latitude is not None and entry.longitude is not None:
             st.caption(f"坐标: {entry.latitude:.5f}, {entry.longitude:.5f}")
-        action_cols = st.columns([1, 1, 2])
+        action_cols = st.columns([1, 1, 1, 2])
         if show_detail and action_cols[0].button("查看详情", key=f"{actions_prefix}_detail_{entry.entry_id}", use_container_width=True):
             open_detail(entry.entry_id)
             st.rerun()
-        delete_col = action_cols[1] if show_detail else action_cols[0]
+        if action_cols[1].button("编辑", key=f"{actions_prefix}_edit_{entry.entry_id}", use_container_width=True):
+            st.session_state["edit_entry_id"] = entry.entry_id
+            st.session_state["edit_feedback"] = ""
+            st.session_state["page_request"] = "编辑记录"
+            st.rerun()
+        delete_col = action_cols[2] if show_detail else action_cols[0]
         if allow_delete and entry.deleted_at is None:
             if delete_col.button("移到回收站", key=f"{actions_prefix}_delete_{entry.entry_id}", use_container_width=True):
                 deleted = service.delete_entry(entry.entry_id)
@@ -514,6 +521,72 @@ def month_label(month_value: str) -> str:
     return f"{int(month)} 月"
 
 
+def edit_page() -> None:
+    initialize_browser_state()
+    st.markdown("### 编辑记录")
+    entry_id = st.session_state.get("edit_entry_id", "")
+    if not entry_id:
+        st.info("还没有选中任何记录。")
+        if st.button("返回"):
+            st.session_state["page_request"] = st.session_state.get("detail_return_page", "搜索回看")
+            st.rerun()
+        return
+    entry = service.store.get_entry(entry_id)
+    if not entry:
+        st.warning("这条记录不存在，可能已被删除。")
+        return
+    if st.session_state["edit_feedback"]:
+        st.success(st.session_state["edit_feedback"])
+        st.session_state["edit_feedback"] = ""
+
+    with st.form("edit_entry_form"):
+        new_text = st.text_area("内容", value=entry.text, height=100, placeholder="这一刻发生了什么")
+        left, right = st.columns(2)
+        with left:
+            new_place = st.text_input("地点名称", value=entry.place_name or "", placeholder="例如：上海 静安寺")
+            new_lat = st.text_input("纬度", value=f"{entry.latitude:.6f}" if entry.latitude is not None else "", placeholder="例如：31.223121")
+        with right:
+            new_captured_at = st.text_input("记录时间", value=format_display_datetime(entry.captured_at))
+            new_lon = st.text_input("经度", value=f"{entry.longitude:.6f}" if entry.longitude is not None else "", placeholder="例如：121.445144")
+        new_source_device = st.selectbox(
+            "来源设备",
+            ["web", "iphone", "android", "mac", "cli"],
+            index=["web", "iphone", "android", "mac", "cli"].index(entry.source_device) if entry.source_device in ["web", "iphone", "android", "mac", "cli"] else 0,
+        )
+        col1, col2 = st.columns(2)
+        submitted = col1.form_submit_button("保存修改", type="primary", use_container_width=True)
+        cancelled = col2.form_submit_button("取消", use_container_width=True)
+
+    if cancelled:
+        st.session_state["edit_entry_id"] = ""
+        st.session_state["page_request"] = "记录详情"
+        st.session_state["detail_entry_id"] = entry_id
+        st.rerun()
+
+    if submitted:
+        try:
+            lat_val, lon_val = parse_coordinates(new_lat, new_lon)
+            updated = service.update_entry(
+                entry_id=entry_id,
+                text=new_text,
+                place_name=new_place.strip() or None,
+                latitude=lat_val,
+                longitude=lon_val,
+                captured_at=new_captured_at.strip() or service.default_captured_at(),
+                source_device=new_source_device,
+            )
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            if updated:
+                st.session_state["edit_feedback"] = f"已更新: {entry_id}"
+                st.session_state["detail_entry_id"] = entry_id
+                st.session_state["page_request"] = "记录详情"
+                st.rerun()
+            else:
+                st.error("更新失败，记录不存在或已被删除。")
+
+
 def detail_page() -> None:
     initialize_browser_state()
     st.markdown("### 记录详情")
@@ -545,6 +618,11 @@ def detail_page() -> None:
                 st.session_state["trash_feedback"] = f"已移入回收站: {entry.entry_id}"
                 st.session_state["page_request"] = "回收站"
                 st.rerun()
+        if top_cols[4].button("编辑", key="detail_edit_btn", use_container_width=True):
+            st.session_state["edit_entry_id"] = entry.entry_id
+            st.session_state["edit_feedback"] = ""
+            st.session_state["page_request"] = "编辑记录"
+            st.rerun()
     else:
         if top_cols[3].button("恢复记录", use_container_width=True):
             if service.restore_entry(entry.entry_id):
@@ -1100,7 +1178,7 @@ def main() -> None:
         st.session_state["page_request"] = ""
     page = st.sidebar.radio(
         "页面",
-        ["快速记录", "搜索回看", "时间线", "地点摘要", "记录详情", "回收站"],
+        ["快速记录", "搜索回看", "时间线", "地点摘要", "记录详情", "编辑记录", "回收站"],
         key="sidebar_page",
     )
     st.sidebar.caption("本地优先保存到 data/ 下。")
@@ -1114,6 +1192,8 @@ def main() -> None:
         map_page()
     elif page == "记录详情":
         detail_page()
+    elif page == "编辑记录":
+        edit_page()
     else:
         recycle_bin_page()
 

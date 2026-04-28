@@ -162,6 +162,30 @@ class MomentService:
                         pass
         return self.store.purge_entry(entry_id)
 
+    def update_entry(
+        self,
+        entry_id: str,
+        text: str,
+        place_name: str | None = None,
+        latitude: float | None = None,
+        longitude: float | None = None,
+        captured_at: str | None = None,
+        source_device: str | None = None,
+    ) -> bool:
+        text = text.strip()
+        if not text:
+            raise ValueError("Entry text cannot be empty.")
+        normalized_place = place_name.strip() if place_name else None
+        return self.store.update_entry(
+            entry_id=entry_id,
+            text=text,
+            place_name=normalized_place,
+            latitude=latitude,
+            longitude=longitude,
+            captured_at=captured_at.strip() if captured_at else None,
+            source_device=source_device.strip() if source_device else None,
+        )
+
     def default_captured_at(self) -> str:
         return datetime.now().astimezone().isoformat(timespec="seconds")
 

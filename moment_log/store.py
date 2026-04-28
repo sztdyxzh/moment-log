@@ -130,6 +130,49 @@ class MomentStore:
                 (entry.entry_id, " ".join(part for part in [entry.text, entry.place_name or ""] if part).strip()),
             )
 
+    def update_entry(
+        self,
+        entry_id: str,
+        text: str,
+        place_name: str | None = None,
+        latitude: float | None = None,
+        longitude: float | None = None,
+        captured_at: str | None = None,
+        source_device: str | None = None,
+    ) -> bool:
+        self.initialize()
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM entries WHERE entry_id = ? AND deleted_at IS NULL",
+                (entry_id,),
+            ).fetchone()
+            if not row:
+                return False
+            updates: dict[str, object] = {"text": text}
+            if place_name is not None:
+                updates["place_name"] = place_name
+            if latitude is not None:
+                updates["latitude"] = latitude
+            if longitude is not None:
+                updates["longitude"] = longitude
+            if captured_at is not None:
+                updates["captured_at"] = captured_at
+            if source_device is not None:
+                updates["source_device"] = source_device
+            set_clauses = [f"{col} = ?" for col in updates]
+            values = list(updates.values())
+            values.append(entry_id)
+            conn.execute(
+                f"UPDATE entries SET {', '.join(set_clauses)} WHERE entry_id = ?",
+                values,
+            )
+            conn.execute("DELETE FROM entry_search WHERE entry_id = ?", (entry_id,))
+            conn.execute(
+                "INSERT INTO entry_search (entry_id, search_text) VALUES (?, ?)",
+                (entry_id, " ".join(part for part in [text, place_name or ""] if part).strip()),
+            )
+        return True
+
     def counts(self) -> tuple[int, int]:
         self.initialize()
         with self.connect() as conn:
