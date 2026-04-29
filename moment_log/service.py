@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import re
+import uuid
 from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -74,12 +76,25 @@ class MomentService:
         text = payload.text.strip()
         if not text:
             raise ValueError("Entry text cannot be empty.")
-        if self._video_count(payload.media_items) > 1:
-            raise ValueError("Each entry supports at most one video in this MVP.")
         created_at = utc_now_iso()
         captured_at = payload.captured_at or self.default_captured_at()
         entry_id = stable_id(f"entry:{created_at}:{captured_at}:{text}")
-        media_items = [self._save_media(entry_id, index, media) for index, media in enumerate(payload.media_items)]
+        saved_media: list[MediaItem] = []
+        saved_paths: list[Path] = []
+        try:
+            for index, media in enumerate(payload.media_items):
+                item = self._save_media(entry_id, index, index, media)
+                saved_media.append(item)
+                saved_paths.append(Path(item.storage_path))
+        except Exception:
+            for path in saved_paths:
+                if path.exists():
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+            raise
+        media_items = saved_media
         normalized_place = payload.place_name.strip() if payload.place_name else None
         if not normalized_place and payload.latitude is not None and payload.longitude is not None:
             normalized_place = f"{payload.latitude:.5f}, {payload.longitude:.5f}"
@@ -147,19 +162,7 @@ class MomentService:
         if not entry:
             return False
         for media in entry.media_items:
-            media_path = Path(media.storage_path)
-            if media_path.exists():
-                try:
-                    media_path.unlink()
-                except OSError:
-                    pass
-            if media.thumbnail_path:
-                thumbnail_path = Path(media.thumbnail_path)
-                if thumbnail_path.exists():
-                    try:
-                        thumbnail_path.unlink()
-                    except OSError:
-                        pass
+            self._remove_media_file(media)
         return self.store.purge_entry(entry_id)
 
     def update_entry(
@@ -186,6 +189,37 @@ class MomentService:
             source_device=source_device.strip() if source_device else None,
         )
 
+    def add_media_to_entry(self, entry_id: str, payload: CreateMediaPayload) -> MediaItem:
+        self.initialize()
+        position = self.store.next_media_position(entry_id)
+        index = position
+        item = self._save_media(entry_id, index, position, payload)
+        self.store.insert_media_item(item)
+        return item
+
+    def remove_media(self, media_id: str) -> bool:
+        self.initialize()
+        media = self.store.delete_media_item(media_id)
+        if not media:
+            return False
+        self._remove_media_file(media)
+        return True
+
+    def move_media(self, entry_id: str, media_id: str, direction: str) -> bool:
+        self.initialize()
+        entry = self.store.get_entry(entry_id)
+        if not entry:
+            return False
+        sorted_media = sorted(entry.media_items, key=lambda m: m.position)
+        idx = next((i for i, m in enumerate(sorted_media) if m.media_id == media_id), None)
+        if idx is None:
+            return False
+        if direction == "left" and idx > 0:
+            return self.store.swap_media_positions(media_id, sorted_media[idx - 1].media_id)
+        if direction == "right" and idx < len(sorted_media) - 1:
+            return self.store.swap_media_positions(media_id, sorted_media[idx + 1].media_id)
+        return False
+
     def default_captured_at(self) -> str:
         return datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -202,16 +236,24 @@ class MomentService:
             return place_name, None
         return None, "地点名称自动解析失败，可手动填写"
 
-    def _save_media(self, entry_id: str, index: int, payload: CreateMediaPayload) -> MediaItem:
+    def _save_media(self, entry_id: str, index: int, position: int, payload: CreateMediaPayload) -> MediaItem:
         media_type = self._detect_media_type(payload.file_name, payload.mime_type)
         if media_type not in {"image", "video"}:
             raise ValueError(f"Unsupported media type for {payload.file_name}.")
         media_id = stable_id(f"media:{entry_id}:{index}:{payload.file_name}:{len(payload.content)}")
-        ext = Path(payload.file_name).suffix or (".bin" if media_type == "image" else ".dat")
+        safe_name = self._sanitize_filename(payload.file_name)
+        uid = uuid.uuid4().hex[:8]
+        filename = f"{safe_name}_{uid}{Path(payload.file_name).suffix.lower() or ''}"
         day_prefix = datetime.now().strftime("%Y/%m/%d")
         media_dir = self.settings.media_root / day_prefix
         media_dir.mkdir(parents=True, exist_ok=True)
-        storage_path = media_dir / f"{media_id}{ext.lower()}"
+        storage_path = media_dir / filename
+        if storage_path.exists():
+            base = media_dir / f"{safe_name}_{uid}"
+            counter = 1
+            while storage_path.exists():
+                storage_path = media_dir / f"{safe_name}_{uid}_{counter}{Path(payload.file_name).suffix.lower() or ''}"
+                counter += 1
         storage_path.write_bytes(payload.content)
         return MediaItem(
             media_id=media_id,
@@ -222,7 +264,31 @@ class MomentService:
             thumbnail_path=None,
             mime_type=payload.mime_type or mimetypes.guess_type(payload.file_name)[0],
             size_bytes=len(payload.content),
+            position=position,
         )
+
+    @staticmethod
+    def _remove_media_file(media: MediaItem) -> None:
+        media_path = Path(media.storage_path)
+        if media_path.exists():
+            try:
+                media_path.unlink()
+            except OSError:
+                pass
+        if media.thumbnail_path:
+            thumbnail_path = Path(media.thumbnail_path)
+            if thumbnail_path.exists():
+                try:
+                    thumbnail_path.unlink()
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _sanitize_filename(filename: str) -> str:
+        stem = Path(filename).stem
+        safe = re.sub(r"[^A-Za-z0-9\u4e00-\u9fff._-]", "_", stem)
+        safe = safe.strip("._-")[:80]
+        return safe or "file"
 
     def _detect_media_type(self, file_name: str, mime_type: str | None) -> str:
         guessed = mime_type or mimetypes.guess_type(file_name)[0] or ""
@@ -237,8 +303,6 @@ class MomentService:
             return "video"
         return "unknown"
 
-    def _video_count(self, media_items: list[CreateMediaPayload]) -> int:
-        return sum(1 for item in media_items if self._detect_media_type(item.file_name, item.mime_type) == "video")
 
 
 def compose_address(address_component: dict[str, object]) -> str | None:

@@ -23,6 +23,9 @@ settings = get_settings()
 configure_logging(settings.log_level)
 service = MomentService(settings)
 
+# 图片灯箱分组计数器，保证同一条记录中的图片视为一组
+_image_group_counter = 0
+
 
 def initialize_capture_state() -> None:
     defaults = {
@@ -343,6 +346,30 @@ def inject_styles() -> None:
         .entry-thumb:hover { transform: scale(1.05); }
         #lb-overlay { display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.88); z-index:999999; cursor:pointer; }
         #lb-overlay img { max-width:90vw; max-height:90vh; object-fit:contain; border-radius:8px; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); }
+        .lb-arrow {
+            all: unset;
+            position: fixed;
+            top: 50%;
+            transform: translateY(-50%);
+            z-index: 10000000;
+            color: rgba(255,255,255,0.7);
+            font-size: 48px;
+            font-weight: 700;
+            cursor: pointer;
+            padding: 20px 16px;
+            user-select: none;
+            transition: color 0.15s, background 0.15s;
+            border-radius: 8px;
+            line-height: 1;
+        }
+        .lb-arrow:hover { color: #fff; background: rgba(255,255,255,0.12); }
+        .lb-arrow-left { left: 8px; }
+        .lb-arrow-right { right: 8px; }
+        @media (max-width: 640px) {
+            .lb-arrow { font-size: 36px; padding: 14px 10px; }
+            .lb-arrow-left { left: 2px; }
+            .lb-arrow-right { right: 2px; }
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -414,7 +441,7 @@ def inject_date_picker_chinese() -> None:
 
 
 def inject_lightbox() -> None:
-    """注入图片点击放大灯箱 JS，点击 .entry-thumb 图片在全屏浮层中展示。"""
+    """注入图片点击放大灯箱 JS，支持多张图片左右箭头切换。"""
     st.html(
         """
         <script>
@@ -425,14 +452,64 @@ def inject_lightbox() -> None:
             overlay.id = 'lb-overlay';
             var img = document.createElement('img');
             overlay.appendChild(img);
+
+            var prevBtn = document.createElement('button');
+            prevBtn.className = 'lb-arrow lb-arrow-left';
+            prevBtn.innerHTML = '&#10094;';
+            prevBtn.style.display = 'none';
+            overlay.appendChild(prevBtn);
+
+            var nextBtn = document.createElement('button');
+            nextBtn.className = 'lb-arrow lb-arrow-right';
+            nextBtn.innerHTML = '&#10095;';
+            nextBtn.style.display = 'none';
+            overlay.appendChild(nextBtn);
+
             document.body.appendChild(overlay);
-            overlay.addEventListener('click', function() { overlay.style.display = 'none'; });
-            document.addEventListener('keydown', function(e) {
-                if (e.key === 'Escape' && overlay.style.display === 'flex') overlay.style.display = 'none';
+
+            var currentGallery = [];
+            var currentIndex = 0;
+
+            function showImage(index) {
+                currentIndex = index;
+                img.src = currentGallery[index].src;
+                prevBtn.style.display = index > 0 ? 'block' : 'none';
+                nextBtn.style.display = index < currentGallery.length - 1 ? 'block' : 'none';
+            }
+
+            overlay.addEventListener('click', function(e) {
+                if (e.target === overlay) {
+                    overlay.style.display = 'none';
+                    currentGallery = [];
+                }
             });
+
+            prevBtn.addEventListener('click', function(e) {
+                e.stopPropagation();
+                if (currentIndex > 0) showImage(currentIndex - 1);
+            });
+
+            nextBtn.addEventListener('click', function(e) {
+                e.stopPropagation();
+                if (currentIndex < currentGallery.length - 1) showImage(currentIndex + 1);
+            });
+
+            document.addEventListener('keydown', function(e) {
+                if (overlay.style.display !== 'flex') return;
+                if (e.key === 'Escape') {
+                    overlay.style.display = 'none';
+                    currentGallery = [];
+                }
+                if (e.key === 'ArrowLeft' && currentIndex > 0) showImage(currentIndex - 1);
+                if (e.key === 'ArrowRight' && currentIndex < currentGallery.length - 1) showImage(currentIndex + 1);
+            });
+
             document.addEventListener('click', function(e) {
                 if (e.target.classList.contains('entry-thumb')) {
-                    img.src = e.target.src;
+                    var group = e.target.dataset.group;
+                    currentGallery = Array.from(document.querySelectorAll('.entry-thumb[data-group="' + group + '"]'));
+                    currentIndex = parseInt(e.target.dataset.index) || 0;
+                    showImage(currentIndex);
                     overlay.style.display = 'flex';
                 }
             });
@@ -463,14 +540,18 @@ def render_entry_card(entry, *, actions_prefix: str = "", allow_delete: bool = F
         images = [media for media in entry.media_items if media.media_type == "image"]
         videos = [media for media in entry.media_items if media.media_type == "video"]
         if images:
+            global _image_group_counter
+            group_id = _image_group_counter
+            _image_group_counter += 1
             parts: list[str] = []
-            for media in images:
+            for i, media in enumerate(images):
                 try:
                     with open(media.storage_path, "rb") as fh:
                         b64 = base64.b64encode(fh.read()).decode()
                     mime = media.mime_type or "image/jpeg"
                     parts.append(
                         f'<img src="data:{mime};base64,{b64}" class="entry-thumb" '
+                        f'data-index="{i}" data-group="{group_id}" '
                         f'title="{quote(media.file_name)}" loading="lazy" />'
                     )
                 except OSError:
@@ -581,6 +662,75 @@ def edit_page() -> None:
         st.success(st.session_state["edit_feedback"])
         st.session_state["edit_feedback"] = ""
 
+    sorted_media = sorted(entry.media_items, key=lambda m: getattr(m, 'position', 0))
+
+    # ── 已有媒体管理（表单外） ──
+    if sorted_media:
+        st.markdown("#### 已有媒体")
+        for i, media in enumerate(sorted_media):
+            cols = st.columns([1, 4, 0.6, 0.6, 0.8])
+            with cols[0]:
+                if media.media_type == "image":
+                    try:
+                        with open(media.storage_path, "rb") as fh:
+                            b64 = base64.b64encode(fh.read()).decode()
+                        mime = media.mime_type or "image/jpeg"
+                        st.markdown(
+                            f'<img src="data:{mime};base64,{b64}" '
+                            f'style="width:80px;height:auto;border-radius:6px;" />',
+                            unsafe_allow_html=True,
+                        )
+                    except OSError:
+                        st.caption("文件丢失")
+                else:
+                    st.caption("视频")
+            with cols[1]:
+                st.caption(media.file_name)
+            with cols[2]:
+                if i > 0:
+                    if st.button("←", key=f"edit_media_left_{media.media_id}", help="左移"):
+                        service.move_media(entry_id, media.media_id, "left")
+                        st.rerun()
+            with cols[3]:
+                if i < len(sorted_media) - 1:
+                    if st.button("→", key=f"edit_media_right_{media.media_id}", help="右移"):
+                        service.move_media(entry_id, media.media_id, "right")
+                        st.rerun()
+            with cols[4]:
+                if st.button("删除", key=f"edit_media_del_{media.media_id}"):
+                    service.remove_media(media.media_id)
+                    st.rerun()
+
+    # ── 添加新文件（表单外） ──
+    with st.expander("添加图片或视频", expanded=not sorted_media):
+        new_uploads = st.file_uploader(
+            "选择文件",
+            accept_multiple_files=True,
+            type=["png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "m4v", "avi", "mkv", "webm"],
+            key="edit_new_uploads",
+        )
+        if st.button("添加以上文件", key="edit_add_media_btn") and new_uploads:
+            added = 0
+            for upload in new_uploads:
+                try:
+                    service.add_media_to_entry(
+                        entry_id,
+                        CreateMediaPayload(
+                            file_name=upload.name,
+                            content=upload.getvalue(),
+                            mime_type=upload.type or None,
+                        ),
+                    )
+                    added += 1
+                except ValueError:
+                    pass
+            if added:
+                st.session_state["edit_feedback"] = f"已添加 {added} 个文件"
+                st.rerun()
+
+    st.divider()
+
+    # ── 文本表单 ──
     with st.form("edit_entry_form"):
         new_text = st.text_area("内容", value=entry.text, height=100, placeholder="这一刻发生了什么")
         left, right = st.columns(2)
@@ -900,7 +1050,7 @@ def capture_page() -> None:
             latitude, longitude = parse_coordinates(latitude_raw, longitude_raw)
             media_items = [
                 CreateMediaPayload(file_name=upload.name, content=upload.getvalue(), mime_type=upload.type or None)
-                for upload in uploads
+                for upload in (uploads or [])
             ]
             payload = CreateEntryPayload(
                 text=text,

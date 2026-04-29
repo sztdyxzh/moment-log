@@ -16,6 +16,7 @@ class MediaItem:
     width: int | None = None
     height: int | None = None
     duration_sec: float | None = None
+    position: int = 0
 
 
 @dataclass(frozen=True)

@@ -69,66 +69,76 @@ class MomentStore:
             if "deleted_at" not in columns:
                 conn.execute("ALTER TABLE entries ADD COLUMN deleted_at TEXT")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_entries_deleted_at ON entries(deleted_at)")
+            media_columns = {row["name"] for row in conn.execute("PRAGMA table_info(media_items)").fetchall()}
+            if "position" not in media_columns:
+                conn.execute("ALTER TABLE media_items ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
 
     def insert_entry(self, entry: Entry) -> None:
         self.initialize()
         with self.connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO entries (
-                    entry_id, text, created_at, captured_at, timezone, place_name,
-                    latitude, longitude, source_device, visibility, sync_state,
-                    user_id, device_id, deleted_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    entry.entry_id,
-                    entry.text,
-                    entry.created_at,
-                    entry.captured_at,
-                    entry.timezone,
-                    entry.place_name,
-                    entry.latitude,
-                    entry.longitude,
-                    entry.source_device,
-                    entry.visibility,
-                    entry.sync_state,
-                    entry.user_id,
-                    entry.device_id,
-                    entry.deleted_at,
-                ),
-            )
-            conn.executemany(
-                """
-                INSERT INTO media_items (
-                    media_id, entry_id, media_type, file_name, storage_path, thumbnail_path,
-                    mime_type, size_bytes, width, height, duration_sec
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    (
-                        media.media_id,
-                        media.entry_id,
-                        media.media_type,
-                        media.file_name,
-                        media.storage_path,
-                        media.thumbnail_path,
-                        media.mime_type,
-                        media.size_bytes,
-                        media.width,
-                        media.height,
-                        media.duration_sec,
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO entries (
+                        entry_id, text, created_at, captured_at, timezone, place_name,
+                        latitude, longitude, source_device, visibility, sync_state,
+                        user_id, device_id, deleted_at
                     )
-                    for media in entry.media_items
-                ],
-            )
-            conn.execute("DELETE FROM entry_search WHERE entry_id = ?", (entry.entry_id,))
-            conn.execute(
-                "INSERT INTO entry_search (entry_id, search_text) VALUES (?, ?)",
-                (entry.entry_id, " ".join(part for part in [entry.text, entry.place_name or ""] if part).strip()),
-            )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        entry.entry_id,
+                        entry.text,
+                        entry.created_at,
+                        entry.captured_at,
+                        entry.timezone,
+                        entry.place_name,
+                        entry.latitude,
+                        entry.longitude,
+                        entry.source_device,
+                        entry.visibility,
+                        entry.sync_state,
+                        entry.user_id,
+                        entry.device_id,
+                        entry.deleted_at,
+                    ),
+                )
+                conn.executemany(
+                    """
+                    INSERT INTO media_items (
+                        media_id, entry_id, media_type, file_name, storage_path, thumbnail_path,
+                        mime_type, size_bytes, width, height, duration_sec, position
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            media.media_id,
+                            media.entry_id,
+                            media.media_type,
+                            media.file_name,
+                            media.storage_path,
+                            media.thumbnail_path,
+                            media.mime_type,
+                            media.size_bytes,
+                            media.width,
+                            media.height,
+                            media.duration_sec,
+                            media.position,
+                        )
+                        for media in entry.media_items
+                    ],
+                )
+                conn.execute("DELETE FROM entry_search WHERE entry_id = ?", (entry.entry_id,))
+                conn.execute(
+                    "INSERT INTO entry_search (entry_id, search_text) VALUES (?, ?)",
+                    (entry.entry_id, " ".join(part for part in [entry.text, entry.place_name or ""] if part).strip()),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
 
     def update_entry(
         self,
@@ -585,6 +595,117 @@ class MomentStore:
             conn.execute("DELETE FROM entries WHERE entry_id = ?", (entry_id,))
         return True
 
+    def insert_media_item(self, media: MediaItem) -> None:
+        self.initialize()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO media_items (
+                    media_id, entry_id, media_type, file_name, storage_path, thumbnail_path,
+                    mime_type, size_bytes, width, height, duration_sec, position
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    media.media_id,
+                    media.entry_id,
+                    media.media_type,
+                    media.file_name,
+                    media.storage_path,
+                    media.thumbnail_path,
+                    media.mime_type,
+                    media.size_bytes,
+                    media.width,
+                    media.height,
+                    media.duration_sec,
+                    media.position,
+                ),
+            )
+
+    def delete_media_item(self, media_id: str) -> MediaItem | None:
+        self.initialize()
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM media_items WHERE media_id = ?", (media_id,)
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute("DELETE FROM media_items WHERE media_id = ?", (media_id,))
+        return MediaItem(
+            media_id=row["media_id"],
+            entry_id=row["entry_id"],
+            media_type=row["media_type"],
+            file_name=row["file_name"],
+            storage_path=row["storage_path"],
+            thumbnail_path=row["thumbnail_path"],
+            mime_type=row["mime_type"],
+            size_bytes=int(row["size_bytes"]),
+            width=row["width"],
+            height=row["height"],
+            duration_sec=row["duration_sec"],
+            position=int(row["position"]),
+        )
+
+    def get_media_item(self, media_id: str) -> MediaItem | None:
+        self.initialize()
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM media_items WHERE media_id = ?", (media_id,)
+            ).fetchone()
+        if not row:
+            return None
+        return MediaItem(
+            media_id=row["media_id"],
+            entry_id=row["entry_id"],
+            media_type=row["media_type"],
+            file_name=row["file_name"],
+            storage_path=row["storage_path"],
+            thumbnail_path=row["thumbnail_path"],
+            mime_type=row["mime_type"],
+            size_bytes=int(row["size_bytes"]),
+            width=row["width"],
+            height=row["height"],
+            duration_sec=row["duration_sec"],
+            position=int(row["position"]),
+        )
+
+    def next_media_position(self, entry_id: str) -> int:
+        self.initialize()
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(position), -1) AS max_pos FROM media_items WHERE entry_id = ?",
+                (entry_id,),
+            ).fetchone()
+        return int(row["max_pos"]) + 1
+
+    def swap_media_positions(self, media_id_a: str, media_id_b: str) -> bool:
+        self.initialize()
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row_a = conn.execute(
+                    "SELECT position FROM media_items WHERE media_id = ?", (media_id_a,)
+                ).fetchone()
+                row_b = conn.execute(
+                    "SELECT position FROM media_items WHERE media_id = ?", (media_id_b,)
+                ).fetchone()
+                if not row_a or not row_b:
+                    conn.execute("ROLLBACK")
+                    return False
+                conn.execute(
+                    "UPDATE media_items SET position = ? WHERE media_id = ?",
+                    (row_b["position"], media_id_a),
+                )
+                conn.execute(
+                    "UPDATE media_items SET position = ? WHERE media_id = ?",
+                    (row_a["position"], media_id_b),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return True
+
     def _rows_to_entries(self, rows: list[sqlite3.Row]) -> list[Entry]:
         if not rows:
             return []
@@ -592,7 +713,7 @@ class MomentStore:
         placeholders = ",".join("?" for _ in entry_ids)
         with self.connect() as conn:
             media_rows = conn.execute(
-                f"SELECT * FROM media_items WHERE entry_id IN ({placeholders}) ORDER BY file_name ASC",
+                f"SELECT * FROM media_items WHERE entry_id IN ({placeholders}) ORDER BY position ASC, file_name ASC",
                 entry_ids,
             ).fetchall()
         media_by_entry: dict[str, list[MediaItem]] = {entry_id: [] for entry_id in entry_ids}
@@ -610,6 +731,7 @@ class MomentStore:
                     width=row["width"],
                     height=row["height"],
                     duration_sec=row["duration_sec"],
+                    position=int(row["position"]),
                 )
             )
         return [
