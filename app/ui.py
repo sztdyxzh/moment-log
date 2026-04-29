@@ -1,4 +1,5 @@
 from __future__ import annotations
+import base64
 import calendar
 from datetime import date
 from datetime import datetime
@@ -337,6 +338,11 @@ def inject_styles() -> None:
             .calendar-badge { font-size: .6rem; margin-bottom: .24rem; }
             iframe { height: 240px !important; }
         }
+        /* 图片缩略图灯箱 */
+        .entry-thumb { width:150px; height:auto; cursor:pointer; border-radius:8px; margin:4px; transition: transform 0.15s; }
+        .entry-thumb:hover { transform: scale(1.05); }
+        #lb-overlay { display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.88); z-index:999999; cursor:pointer; }
+        #lb-overlay img { max-width:90vw; max-height:90vh; object-fit:contain; border-radius:8px; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); }
         </style>
         """,
         unsafe_allow_html=True,
@@ -407,6 +413,36 @@ def inject_date_picker_chinese() -> None:
     )
 
 
+def inject_lightbox() -> None:
+    """注入图片点击放大灯箱 JS，点击 .entry-thumb 图片在全屏浮层中展示。"""
+    st.html(
+        """
+        <script>
+        (function() {
+            if (window._lb) return;
+            window._lb = true;
+            var overlay = document.createElement('div');
+            overlay.id = 'lb-overlay';
+            var img = document.createElement('img');
+            overlay.appendChild(img);
+            document.body.appendChild(overlay);
+            overlay.addEventListener('click', function() { overlay.style.display = 'none'; });
+            document.addEventListener('keydown', function(e) {
+                if (e.key === 'Escape' && overlay.style.display === 'flex') overlay.style.display = 'none';
+            });
+            document.addEventListener('click', function(e) {
+                if (e.target.classList.contains('entry-thumb')) {
+                    img.src = e.target.src;
+                    overlay.style.display = 'flex';
+                }
+            });
+        })();
+        </script>
+        """,
+        unsafe_allow_javascript=True,
+    )
+
+
 def render_entry_card(entry, *, actions_prefix: str = "", allow_delete: bool = False, show_detail: bool = True) -> None:
     with st.container(border=True):
         st.markdown(f"**{entry.text}**")
@@ -427,12 +463,24 @@ def render_entry_card(entry, *, actions_prefix: str = "", allow_delete: bool = F
         images = [media for media in entry.media_items if media.media_type == "image"]
         videos = [media for media in entry.media_items if media.media_type == "video"]
         if images:
-            columns = st.columns(min(3, len(images)))
-            for index, media in enumerate(images):
-                with columns[index % len(columns)]:
-                    st.image(media.storage_path, use_container_width=True)
+            parts: list[str] = []
+            for media in images:
+                try:
+                    with open(media.storage_path, "rb") as fh:
+                        b64 = base64.b64encode(fh.read()).decode()
+                    mime = media.mime_type or "image/jpeg"
+                    parts.append(
+                        f'<img src="data:{mime};base64,{b64}" class="entry-thumb" '
+                        f'title="{quote(media.file_name)}" loading="lazy" />'
+                    )
+                except OSError:
+                    parts.append(
+                        f'<span style="color:#999;font-size:12px;">[图片已丢失: {quote(media.file_name)}]</span>'
+                    )
+            st.markdown(" ".join(parts), unsafe_allow_html=True)
         for media in videos:
-            st.video(media.storage_path)
+            with st.expander(f"视频: {media.file_name}", expanded=False):
+                st.video(media.storage_path)
         if entry.latitude is not None and entry.longitude is not None:
             st.caption(f"坐标: {entry.latitude:.5f}, {entry.longitude:.5f}")
         action_cols = st.columns([1, 1, 1, 2])
@@ -474,17 +522,11 @@ def format_display_datetime(raw: str) -> str:
 
 
 def render_location_map(latitude: float, longitude: float, place_name: str) -> None:
-    delta = 0.008
-    left = longitude - delta
-    right = longitude + delta
-    top = latitude + delta
-    bottom = latitude - delta
-    embed_url = (
-        "https://www.openstreetmap.org/export/embed.html"
-        f"?bbox={left:.6f}%2C{bottom:.6f}%2C{right:.6f}%2C{top:.6f}"
-        f"&layer=mapnik&marker={latitude:.6f}%2C{longitude:.6f}"
-    )
-    external_url = f"https://www.openstreetmap.org/?mlat={latitude:.6f}&mlon={longitude:.6f}#map=16/{latitude:.6f}/{longitude:.6f}"
+    # 浏览器定位为 WGS-84，高德使用 GCJ-02，需转换后再传参，否则会偏移数百米。
+    from moment_log.utils import wgs84_to_gcj02
+
+    gcj_lng, gcj_lat = wgs84_to_gcj02(longitude, latitude)
+    embed_url = f"https://uri.amap.com/marker?position={gcj_lng},{gcj_lat}&name={quote(place_name)}"
     st.markdown(
         f"""
         <div class="card" style="padding:.55rem;">
@@ -499,7 +541,7 @@ def render_location_map(latitude: float, longitude: float, place_name: str) -> N
         """,
         unsafe_allow_html=True,
     )
-    st.caption(f"[在 OpenStreetMap 中打开]({external_url})")
+    st.caption(f"[在高德地图中查看]({embed_url})")
 
 
 def open_detail(entry_id: str) -> None:
@@ -1169,6 +1211,7 @@ def main() -> None:
     st.set_page_config(page_title="随手记录", layout="wide")
     inject_styles()
     inject_date_picker_chinese()
+    inject_lightbox()
     sidebar_toggle_button()
     service.initialize()
     st.sidebar.title("随手记录")

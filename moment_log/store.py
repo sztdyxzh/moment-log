@@ -226,7 +226,10 @@ class MomentStore:
             where.append("date(e.captured_at) <= date(?)")
             params.append(date_to)
         if place.strip():
-            where.append("COALESCE(e.place_name, '') LIKE ?")
+            if place.strip() == "未命名地点":
+                where.append("(COALESCE(e.place_name, '') LIKE ? OR e.place_name IS NULL)")
+            else:
+                where.append("COALESCE(e.place_name, '') LIKE ?")
             params.append(f"%{place.strip()}%")
         if media_type == "text_only":
             where.append("NOT EXISTS (SELECT 1 FROM media_items m WHERE m.entry_id = e.entry_id)")
@@ -288,7 +291,10 @@ class MomentStore:
             where.append("date(e.captured_at) <= date(?)")
             params.append(date_to)
         if place.strip():
-            where.append("COALESCE(e.place_name, '') LIKE ?")
+            if place.strip() == "未命名地点":
+                where.append("(COALESCE(e.place_name, '') LIKE ? OR e.place_name IS NULL)")
+            else:
+                where.append("COALESCE(e.place_name, '') LIKE ?")
             params.append(f"%{place.strip()}%")
         if media_type == "text_only":
             where.append("NOT EXISTS (SELECT 1 FROM media_items m WHERE m.entry_id = e.entry_id)")
